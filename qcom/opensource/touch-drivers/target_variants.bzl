@@ -9,6 +9,7 @@ targets = [
     "monaco",
     "sun",
     "vienna",
+    "waipio",
     "lahaina",
     "shikra",
     "shikra_tiny_32go",

@@ -258,6 +258,12 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 	case GOODIX_GESTURE_SINGLE_TAP:
 		if (cd->gesture_type & GESTURE_SINGLE_TAP) {
 			ts_info("get SINGLE-TAP gesture");
+#ifdef CONFIG_MARBLE_TOUCH
+			if (cd->marble_touch_registered) {
+				notify_oneshot_sensor(ONESHOT_SENSOR_SINGLE_TAP, 1);
+				break;
+			}
+#endif
 			input_report_key(cd->input_dev, KEY_WAKEUP, 1);
 			// input_report_key(cd->input_dev, KEY_GOTO, 1);
 			input_sync(cd->input_dev);
@@ -271,6 +277,12 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 	case GOODIX_GESTURE_DOUBLE_TAP:
 		if (cd->gesture_type & GESTURE_DOUBLE_TAP) {
 			ts_info("get DOUBLE-TAP gesture");
+#ifdef CONFIG_MARBLE_TOUCH
+			if (cd->marble_touch_registered) {
+				notify_oneshot_sensor(ONESHOT_SENSOR_DOUBLE_TAP, 1);
+				break;
+			}
+#endif
 			input_report_key(cd->input_dev, KEY_WAKEUP, 1);
 			input_sync(cd->input_dev);
 			input_report_key(cd->input_dev, KEY_WAKEUP, 0);
@@ -346,8 +358,17 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 	else
 		ts_info("enter gesture mode, type[0x%02X]", cd->gesture_type);
 
+#ifdef CONFIG_MARBLE_TOUCH
+	if (ret || enable_irq_wake(cd->irq)) {
+		ts_err("Marble failed to arm gesture wake");
+		return EVT_CONTINUE;
+	}
+	cd->marble_irq_wake = true;
+	hw_ops->irq_enable(cd, true);
+#else
 	hw_ops->irq_enable(cd, true);
 	enable_irq_wake(cd->irq);
+#endif
 
 	return EVT_CANCEL_SUSPEND;
 }
@@ -357,9 +378,14 @@ static int gsx_gesture_before_resume(struct goodix_ts_core *cd,
 {
 	const struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 
+#ifdef CONFIG_MARBLE_TOUCH
+	if (!cd->marble_irq_wake)
+		return EVT_CONTINUE;
+	cd->marble_irq_wake = false;
+#else
 	if (cd->gesture_type == 0)
 		return EVT_CONTINUE;
-
+#endif
 	disable_irq_wake(cd->irq);
 	hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
 

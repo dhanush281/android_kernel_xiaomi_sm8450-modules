@@ -48,6 +48,10 @@
 #include <linux/i2c.h>
 #include <linux/spi/spi.h>
 #include "../qts/qts_core_common.h"
+#ifdef CONFIG_MARBLE_TOUCH
+#include <linux/workqueue.h>
+#include "marble_xiaomi_touch.h"
+#endif
 
 #define GOODIX_CORE_DRIVER_NAME			"goodix_ts"
 #define GOODIX_PEN_DRIVER_NAME			"goodix_ts,pen"
@@ -506,6 +510,17 @@ struct goodix_ts_core {
 	struct regulator *avdd;
 	struct regulator *iovdd;
 	unsigned char gesture_type;
+#ifdef CONFIG_MARBLE_TOUCH
+	struct xiaomi_touch_interface marble_touch;
+	struct mutex marble_pm_lock;
+	struct delayed_work marble_gesture_work;
+	struct completion marble_init_done;
+	unsigned char marble_requested_gestures;
+	bool marble_nonui;
+	bool marble_touch_registered;
+	bool marble_gesture_ready;
+	bool marble_irq_wake;
+#endif
 
 	int power_on;
 	int irq;

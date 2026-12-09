@@ -286,12 +286,14 @@ static const struct of_device_id spi_matchs[] = {
 	{.compatible = "goodix,gt9916S2",},
 	{},
 };
+MODULE_DEVICE_TABLE(of, spi_matchs);
 #endif
 
 static const struct spi_device_id spi_id_table[] = {
 	{TS_DRIVER_NAME, 0},
 	{},
 };
+MODULE_DEVICE_TABLE(spi, spi_id_table);
 
 static struct spi_driver goodix_spi_driver = {
 	.driver = {

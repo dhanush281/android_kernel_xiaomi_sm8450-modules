@@ -327,6 +327,7 @@ static int brl_resume(struct goodix_ts_core *cd)
 static int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 {
 	struct goodix_ts_cmd cmd;
+	int ret;
 
 	if (cd->bus->ic_type == IC_TYPE_BERLIN_A)
 		cmd.cmd = GOODIX_GESTURE_CMD_BA;
@@ -334,10 +335,11 @@ static int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 		cmd.cmd = GOODIX_GESTURE_CMD;
 	cmd.len = 5;
 	cmd.data[0] = gesture_type;
-	if (cd->hw_ops->send_cmd(cd, &cmd))
-		ts_err("failed send gesture cmd");
 
-	return 0;
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret)
+		ts_err("failed send gesture cmd");
+	return ret;
 }
 
 static int brl_reset(struct goodix_ts_core *cd, int delay)

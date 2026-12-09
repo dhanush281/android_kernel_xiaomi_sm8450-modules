@@ -77,6 +77,9 @@ def define_target_variant_modules(target, variant, registry, modules, config_opt
             for dep in module.deps:
                 module_dep.append("{}_{}".format(kernel_build, dep))
 
+        if target == "waipio" and module.name == "goodix_ts":
+            module_dep.append(soc_label("{}/drivers/input/touchscreen/xiaomi/xiaomi_touch".format(kernel_build)))
+
         ddk_module(
             name = rule_name,
             srcs = module_srcs,

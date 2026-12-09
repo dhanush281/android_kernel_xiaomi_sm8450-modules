@@ -1747,7 +1747,7 @@ static void goodix_ts_release_connects(struct goodix_ts_core *core_data)
  * goodix_ts_suspend - Touchscreen suspend function
  * Called by PM/FB/EARLYSUSPEN module to put the device to  sleep
  */
-static int goodix_ts_suspend(struct goodix_ts_core *core_data)
+static int goodix_ts_suspend_inner(struct goodix_ts_core *core_data)
 {
 	struct goodix_ext_module *ext_module, *next;
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
@@ -1820,7 +1820,7 @@ out:
  * goodix_ts_resume - Touchscreen resume function
  * Called by PM/FB/EARLYSUSPEN module to wakeup device
  */
-static int goodix_ts_resume(struct goodix_ts_core *core_data)
+static int goodix_ts_resume_inner(struct goodix_ts_core *core_data)
 {
 	struct goodix_ext_module *ext_module, *next;
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
@@ -1882,6 +1882,140 @@ out:
 	return 0;
 }
 
+static int goodix_ts_suspend(struct goodix_ts_core *cd)
+{
+	int ret;
+#ifdef CONFIG_MARBLE_TOUCH
+	mutex_lock(&cd->marble_pm_lock);
+	if (cd->marble_touch_registered)
+		cd->gesture_type = cd->marble_nonui ? 0 : cd->marble_requested_gestures;
+#endif
+	ret = goodix_ts_suspend_inner(cd);
+#ifdef CONFIG_MARBLE_TOUCH
+	mutex_unlock(&cd->marble_pm_lock);
+#endif
+	return ret;
+}
+
+static int goodix_ts_resume(struct goodix_ts_core *cd)
+{
+	int ret;
+#ifdef CONFIG_MARBLE_TOUCH
+	mutex_lock(&cd->marble_pm_lock);
+	cancel_delayed_work(&cd->marble_gesture_work);
+#endif
+	ret = goodix_ts_resume_inner(cd);
+#ifdef CONFIG_MARBLE_TOUCH
+	mutex_unlock(&cd->marble_pm_lock);
+#endif
+	return ret;
+}
+
+#ifdef CONFIG_MARBLE_TOUCH
+/* Serialize late gesture changes with panel suspend/resume. */
+static void marble_gesture_update(struct work_struct *work)
+{
+	struct goodix_ts_core *cd = container_of(to_delayed_work(work),
+		struct goodix_ts_core, marble_gesture_work);
+	struct goodix_ts_hw_ops *ops = cd->hw_ops;
+	int ret;
+
+	mutex_lock(&cd->marble_pm_lock);
+	if (cd->init_stage != CORE_INIT_STAGE2 || !atomic_read(&cd->suspended))
+		goto out;
+	pm_stay_awake(cd->bus->dev);
+	ops->irq_enable(cd, false);
+	if (cd->marble_irq_wake) {
+		disable_irq_wake(cd->irq);
+		cd->marble_irq_wake = false;
+	}
+	cd->gesture_type = cd->marble_nonui ? 0 : cd->marble_requested_gestures;
+	if (!cd->gesture_type) {
+		ops->suspend(cd);
+		goto relax;
+	}
+	ret = ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
+	if (!ret)
+		ret = ops->gesture(cd, cd->gesture_type);
+	if (!ret)
+		ret = enable_irq_wake(cd->irq);
+	if (ret) {
+		ts_err("Marble gesture reconfiguration failed: %d", ret);
+		cd->gesture_type = 0;
+		ops->suspend(cd);
+		goto relax;
+	}
+	cd->marble_irq_wake = true;
+	ops->irq_enable(cd, true);
+relax:
+	pm_relax(cd->bus->dev);
+out:
+	mutex_unlock(&cd->marble_pm_lock);
+}
+
+static int marble_gesture_mask(enum touch_mode mode)
+{
+	switch (mode) {
+	case TOUCH_MODE_DOUBLETAP_GESTURE: return GESTURE_DOUBLE_TAP;
+	case TOUCH_MODE_SINGLETAP_GESTURE: return GESTURE_SINGLE_TAP;
+	case TOUCH_MODE_FOD_PRESS_GESTURE: return GESTURE_FOD_PRESS;
+	default: return -EINVAL;
+	}
+}
+
+static int marble_touch_set(void *private, enum touch_mode mode, int value)
+{
+	struct goodix_ts_core *cd = private;
+	int mask = marble_gesture_mask(mode);
+
+	if (mask < 0 && mode != TOUCH_MODE_NONUI_MODE)
+		return -EINVAL;
+	mutex_lock(&cd->marble_pm_lock);
+	if (mode == TOUCH_MODE_NONUI_MODE)
+		cd->marble_nonui = !!value;
+	else if (value)
+		cd->marble_requested_gestures |= mask;
+	else
+		cd->marble_requested_gestures &= ~mask;
+	if (atomic_read(&cd->suspended))
+		mod_delayed_work(system_wq, &cd->marble_gesture_work, msecs_to_jiffies(300));
+	else
+		cd->gesture_type = cd->marble_nonui ? 0 : cd->marble_requested_gestures;
+	mutex_unlock(&cd->marble_pm_lock);
+	return 0;
+}
+
+static int marble_touch_get(void *private, enum touch_mode mode)
+{
+	struct goodix_ts_core *cd = private;
+	int mask = marble_gesture_mask(mode), value;
+
+	mutex_lock(&cd->marble_pm_lock);
+	if (mode == TOUCH_MODE_NONUI_MODE)
+		value = cd->marble_nonui ? 2 : 0;
+	else
+		value = mask < 0 ? mask : !!(cd->marble_requested_gestures & mask);
+	mutex_unlock(&cd->marble_pm_lock);
+	return value;
+}
+
+static void marble_touch_register(struct goodix_ts_core *cd)
+{
+	int ret;
+
+	if (!cd->marble_gesture_ready)
+		return;
+	cd->marble_touch.set_mode_value = marble_touch_set;
+	cd->marble_touch.get_mode_value = marble_touch_get;
+	cd->marble_touch.private = cd;
+	ret = register_xiaomi_touch_client(TOUCH_ID_PRIMARY, &cd->marble_touch);
+	if (ret)
+		ts_err("Marble Xiaomi Touch registration failed: %d", ret);
+	else
+		cd->marble_touch_registered = true;
+}
+#endif
+
 #if defined(CONFIG_DRM)
 
 static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
@@ -1909,7 +2043,12 @@ static void goodix_panel_notifier_callback(enum panel_event_notifier_tag tag,
 		break;
 
 	case DRM_PANEL_EVENT_BLANK_LP:
+#ifdef CONFIG_MARBLE_TOUCH
+		if (notification->notif_data.early_trigger)
+			goodix_ts_suspend(core_data);
+#else
 		ts_debug("received lp event\n");
+#endif
 		break;
 
 	case DRM_PANEL_EVENT_FPS_CHANGE:
@@ -2052,7 +2191,11 @@ static int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 	ts_info("success register irq");
 
 #if defined(CONFIG_DRM)
+#ifdef CONFIG_MARBLE_TOUCH
+	if (is_primary && active_panel)
+#else
 	if (is_primary && cd->touch_environment && !strcmp(cd->touch_environment, "pvm"))
+#endif
 		goodix_register_for_panel_events(cd->bus->dev->of_node, cd);
 
 #elif defined(CONFIG_FB)
@@ -2074,7 +2217,11 @@ skip_goodix_ts_irq_setup:
 	goodix_ts_procfs_init(cd);
 #ifdef GOODIX_SUSPEND_GESTURE_ENABLE
 	/* gesture init */
+#ifdef CONFIG_MARBLE_TOUCH
+	cd->marble_gesture_ready = !gesture_module_init();
+#else
 	gesture_module_init();
+#endif
 #endif
 	/* inspect init */
 	inspect_module_init();
@@ -2133,6 +2280,19 @@ static int goodix_later_init_thread(void *data)
 	goto skip_to_stage2_init;
 #endif
 
+#ifdef CONFIG_MARBLE_TOUCH
+	/* Do not flash a guessed panel firmware or configuration during bring-up. */
+	if (of_find_property(cd->bus->dev->of_node, "goodix,firmware-namea", NULL)) {
+		ts_info("Marble panel mapping unverified: retaining installed touch firmware");
+		ret = hw_ops->read_version(cd, &cd->fw_version);
+		if (ret)
+			goto err_out;
+		ret = hw_ops->get_ic_info(cd, &cd->ic_info);
+		if (ret)
+			goto err_out;
+		goto marble_stage2;
+	}
+#endif
 	/* step 1: read version */
 	ret = cd->hw_ops->read_version(cd, &cd->fw_version);
 	if (ret < 0) {
@@ -2185,6 +2345,9 @@ upgrade:
 #ifdef CONFIG_ARCH_QTI_VM
 skip_to_stage2_init:
 #endif
+#ifdef CONFIG_MARBLE_TOUCH
+marble_stage2:
+#endif
 	/* init other resources */
 	ret = goodix_ts_stage2_init(cd);
 	if (ret) {
@@ -2192,7 +2355,13 @@ skip_to_stage2_init:
 		goto uninit_fw;
 	}
 	cd->init_stage = CORE_INIT_STAGE2;
+#ifdef CONFIG_MARBLE_TOUCH
+	marble_touch_register(cd);
+#endif
 	mutex_unlock(&goodix_later_init_tmutex);
+#ifdef CONFIG_MARBLE_TOUCH
+	complete(&cd->marble_init_done);
+#endif
 	return 0;
 
 uninit_fw:
@@ -2205,6 +2374,9 @@ err_out:
 		cd->ic_configs[i] = NULL;
 	}
 	mutex_unlock(&goodix_later_init_tmutex);
+#ifdef CONFIG_MARBLE_TOUCH
+	complete(&cd->marble_init_done);
+#endif
 	return ret;
 }
 
@@ -2509,6 +2681,11 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	}
 
 	core_data->bus = bus_interface;
+#ifdef CONFIG_MARBLE_TOUCH
+	mutex_init(&core_data->marble_pm_lock);
+	INIT_DELAYED_WORK(&core_data->marble_gesture_work, marble_gesture_update);
+	init_completion(&core_data->marble_init_done);
+#endif
 
 	if (IS_ENABLED(CONFIG_OF) && bus_interface->dev->of_node) {
 		/* parse devicetree property */
@@ -2594,7 +2771,15 @@ skip_to_power_gpio_setup:
 	core_data->ready = true;
 
 	/* Try start a thread to get config-bin info */
+#ifdef CONFIG_MARBLE_TOUCH
+	ret = goodix_start_later_init(core_data);
+	if (ret) {
+		core_data->init_stage = CORE_INIT_FAIL;
+		complete(&core_data->marble_init_done);
+	}
+#else
 	goodix_start_later_init(core_data);
+#endif
 
 	ts_info("goodix_ts_core probe success");
 	return 0;
@@ -2616,6 +2801,24 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
 	struct goodix_ts_esd *ts_esd = &core_data->ts_esd;
 
+#ifdef CONFIG_MARBLE_TOUCH
+	wait_for_completion(&core_data->marble_init_done);
+	if (core_data->marble_touch_registered) {
+		unregister_xiaomi_touch_client(TOUCH_ID_PRIMARY);
+		core_data->marble_touch_registered = false;
+	}
+#if defined(CONFIG_DRM)
+	if (core_data->notifier_cookie) {
+		panel_event_notifier_unregister(core_data->notifier_cookie);
+		core_data->notifier_cookie = NULL;
+	}
+#endif
+	cancel_delayed_work_sync(&core_data->marble_gesture_work);
+	if (core_data->marble_irq_wake) {
+		disable_irq_wake(core_data->irq);
+		core_data->marble_irq_wake = false;
+	}
+#endif
 	goodix_ts_unregister_notifier(&core_data->ts_notifier);
 	goodix_tools_exit();
 

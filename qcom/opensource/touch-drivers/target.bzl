@@ -443,9 +443,33 @@ def define_monaco(t,v):
         ],
 )
 
+
+def define_waipio(t, v):
+    define_target_variant_modules(
+        target = t,
+        variant = v,
+        registry = touch_driver_modules,
+        modules = [
+            "qts",
+            "goodix_ts",
+        ],
+        config_options = [
+            "TOUCH_DLKM_ENABLE",
+            "CONFIG_ARCH_WAIPIO",
+            "CONFIG_MARBLE_TOUCH",
+            "GOODIX_SUSPEND_GESTURE_ENABLE",
+            "CONFIG_MSM_TOUCH",
+            "CONFIG_QTS_ENABLE",
+            "CONFIG_TOUCHSCREEN_GOODIX_BRL",
+            "CONFIG_TOUCHSCREEN_GOODIX_BRL_SPI",
+        ],
+    )
+
 def define_touch_target():
     for (t, v) in get_all_variants():
-        if t == "blair":
+        if t == "waipio":
+            define_waipio(t, v)
+        elif t == "blair":
             define_blair(t, v)
         elif t == "pineapple":
             define_pineapple(t, v)
