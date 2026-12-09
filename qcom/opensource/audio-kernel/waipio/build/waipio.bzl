@@ -43,6 +43,7 @@ def define_waipio():
             "wcd938x_dlkm",
             "wcd938x_slave_dlkm",
             "cs35l41_dlkm",
+            "aw882xx_dlkm",
         ],
         config_options = [
             "CONFIG_SND_SOC_MSM_QDSP6V2_INTF",
@@ -84,7 +85,7 @@ def define_waipio():
             "CONFIG_SND_SOC_MSM_STUB",
             "CONFIG_SND_SOC_MSM_HDMI_CODEC_RX",
             "CONFIG_SND_SOC_CS35L41",
-            "CONFIG_TARGET_PRODUCT_INGRES",
+            "CONFIG_TARGET_PRODUCT_MARBLE",
             "ENABLE_WSA",
             "CONFIG_SWITCH_PROTECTION",
         ],
